@@ -1,15 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-
-type ChatMessage = {
-  id: string;
-  sender: string;
-  text: string;
-  mine: boolean;
-  room: string;
-  createdAt: string;
-};
+import type { ChatMessage } from '@/lib/storage';
 
 export default function LiveSessionPage() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);

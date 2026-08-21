@@ -1,6 +1,6 @@
-import { readDb } from '@/lib/storage';
+import { readPublicDb } from '@/lib/storage';
 
 export async function GET() {
-  const data = await readDb();
+  const data = await readPublicDb();
   return Response.json(data, { status: 200 });
 }

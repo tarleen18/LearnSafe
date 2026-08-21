@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+// ── Types ──────────────────────────────────────────────────────────────────────
+
 export type Role = 'student' | 'teacher' | 'parent' | 'admin';
 
 export type User = {
@@ -11,6 +13,9 @@ export type User = {
   role: Role;
   password: string;
 };
+
+/** User object safe to send to the client (no password). */
+export type SafeUser = Omit<User, 'password'>;
 
 export type Booking = {
   id: string;
@@ -53,6 +58,7 @@ export type Teacher = {
   status: 'verified' | 'pending';
 };
 
+/** Internal data shape (includes passwords). */
 export type AppData = {
   users: User[];
   bookings: Booking[];
@@ -60,6 +66,17 @@ export type AppData = {
   teacherUpdates: TeacherUpdate[];
   chatMessages: ChatMessage[];
 };
+
+/** Public data shape sent to the client (passwords stripped). */
+export type PublicAppData = {
+  users: SafeUser[];
+  bookings: Booking[];
+  reports: Report[];
+  teacherUpdates: TeacherUpdate[];
+  chatMessages: ChatMessage[];
+};
+
+// ── Static data ────────────────────────────────────────────────────────────────
 
 export const teacherCatalog: Teacher[] = [
   { id: 't1', name: 'Aisha Verma', subject: 'Mathematics', rating: 4.9, status: 'verified' },
@@ -110,7 +127,7 @@ export const defaultDb: AppData = {
     {
       id: 'm1',
       sender: 'Aisha',
-      text: 'Hi Sana, let’s focus on algebra and revision exercises today.',
+      text: 'Hi Sana, let\u2019s focus on algebra and revision exercises today.',
       mine: false,
       room: 'learnsafe-session',
       createdAt: '2026-08-20T08:50:00.000Z',
@@ -126,7 +143,7 @@ export const defaultDb: AppData = {
     {
       id: 'm3',
       sender: 'Aisha',
-      text: 'Great. I’ll share the whiteboard and explain each step clearly.',
+      text: 'Great. I\u2019ll share the whiteboard and explain each step clearly.',
       mine: false,
       room: 'learnsafe-session',
       createdAt: '2026-08-20T08:52:00.000Z',
@@ -134,13 +151,16 @@ export const defaultDb: AppData = {
   ],
 };
 
+// ── Database helpers ───────────────────────────────────────────────────────────
+
 const databasePath = path.join(process.cwd(), 'data', 'learnsafe.db');
 
-function ensureDatabase() {
+function getDb(): DatabaseSync {
   const directory = path.dirname(databasePath);
   fs.mkdirSync(directory, { recursive: true });
 
   const db = new DatabaseSync(databasePath);
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
@@ -184,8 +204,9 @@ function ensureDatabase() {
     );
   `);
 
-  const selected = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
-  if (selected.count === 0) {
+  // Seed default data if the users table is empty.
+  const row = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
+  if (row.count === 0) {
     const insertUser = db.prepare(
       'INSERT INTO users (id, name, email, role, password) VALUES (@id, @name, @email, @role, @password)',
     );
@@ -209,15 +230,26 @@ function ensureDatabase() {
     const insertMessage = db.prepare(
       'INSERT INTO chat_messages (id, sender, text, mine, room, createdAt) VALUES (@id, @sender, @text, @mine, @room, @createdAt)',
     );
-    for (const message of defaultDb.chatMessages) insertMessage.run({ ...message, mine: Number(message.mine) });
+    for (const message of defaultDb.chatMessages) {
+      insertMessage.run({ ...message, mine: Number(message.mine) });
+    }
   }
 
-  db.close();
+  return db;
 }
 
+// ── Helpers ────────────────────────────────────────────────────────────────────
+
+/** Strip passwords from user objects before sending to the client. */
+function stripPasswords(users: User[]): SafeUser[] {
+  return users.map(({ password: _pw, ...rest }) => rest);
+}
+
+// ── Public API ─────────────────────────────────────────────────────────────────
+
+/** Read the full database (internal, includes passwords). */
 export async function readDb(): Promise<AppData> {
-  ensureDatabase();
-  const db = new DatabaseSync(databasePath);
+  const db = getDb();
 
   const users = db.prepare('SELECT * FROM users ORDER BY name ASC').all() as User[];
   const bookings = db.prepare('SELECT * FROM bookings ORDER BY date DESC').all() as Booking[];
@@ -241,43 +273,104 @@ export async function readDb(): Promise<AppData> {
   };
 }
 
+/** Read the database and return a client-safe copy (no passwords). */
+export async function readPublicDb(): Promise<PublicAppData> {
+  const data = await readDb();
+  return {
+    ...data,
+    users: stripPasswords(data.users),
+  };
+}
+
+/**
+ * Full database overwrite (used by writeDb for legacy compatibility).
+ * Wrapped in a transaction so a crash mid-write doesn't corrupt data.
+ */
 export async function writeDb(data: AppData) {
-  ensureDatabase();
-  const db = new DatabaseSync(databasePath);
+  const db = getDb();
 
-  db.exec('DELETE FROM chat_messages; DELETE FROM teacher_updates; DELETE FROM reports; DELETE FROM bookings; DELETE FROM users;');
+  db.exec('BEGIN TRANSACTION');
+  try {
+    db.exec(
+      'DELETE FROM chat_messages; DELETE FROM teacher_updates; DELETE FROM reports; DELETE FROM bookings; DELETE FROM users;',
+    );
 
-  const insertUser = db.prepare(
-    'INSERT INTO users (id, name, email, role, password) VALUES (@id, @name, @email, @role, @password)',
-  );
-  for (const user of data.users) insertUser.run(user);
+    const insertUser = db.prepare(
+      'INSERT INTO users (id, name, email, role, password) VALUES (@id, @name, @email, @role, @password)',
+    );
+    for (const user of data.users) insertUser.run(user);
 
-  const insertBooking = db.prepare(
+    const insertBooking = db.prepare(
+      'INSERT INTO bookings (id, studentName, teacherName, subject, date, time, status) VALUES (@id, @studentName, @teacherName, @subject, @date, @time, @status)',
+    );
+    for (const booking of data.bookings) insertBooking.run(booking);
+
+    const insertReport = db.prepare(
+      'INSERT INTO reports (id, studentName, description, status) VALUES (@id, @studentName, @description, @status)',
+    );
+    for (const report of data.reports) insertReport.run(report);
+
+    const insertUpdate = db.prepare(
+      'INSERT INTO teacher_updates (id, teacherName, message, createdAt) VALUES (@id, @teacherName, @message, @createdAt)',
+    );
+    for (const update of data.teacherUpdates) insertUpdate.run(update);
+
+    const insertMessage = db.prepare(
+      'INSERT INTO chat_messages (id, sender, text, mine, room, createdAt) VALUES (@id, @sender, @text, @mine, @room, @createdAt)',
+    );
+    for (const message of data.chatMessages) {
+      insertMessage.run({ ...message, mine: Number(message.mine) });
+    }
+
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  } finally {
+    db.close();
+  }
+}
+
+/** Insert a single booking row without rewriting the whole database. */
+export async function createBooking(booking: Booking) {
+  const db = getDb();
+  db.prepare(
     'INSERT INTO bookings (id, studentName, teacherName, subject, date, time, status) VALUES (@id, @studentName, @teacherName, @subject, @date, @time, @status)',
-  );
-  for (const booking of data.bookings) insertBooking.run(booking);
-
-  const insertReport = db.prepare(
-    'INSERT INTO reports (id, studentName, description, status) VALUES (@id, @studentName, @description, @status)',
-  );
-  for (const report of data.reports) insertReport.run(report);
-
-  const insertUpdate = db.prepare(
-    'INSERT INTO teacher_updates (id, teacherName, message, createdAt) VALUES (@id, @teacherName, @message, @createdAt)',
-  );
-  for (const update of data.teacherUpdates) insertUpdate.run(update);
-
-  const insertMessage = db.prepare(
-    'INSERT INTO chat_messages (id, sender, text, mine, room, createdAt) VALUES (@id, @sender, @text, @mine, @room, @createdAt)',
-  );
-  for (const message of data.chatMessages) insertMessage.run({ ...message, mine: Number(message.mine) });
-
+  ).run(booking);
   db.close();
 }
 
+/** Insert a single report row without rewriting the whole database. */
+export async function createReport(report: Report) {
+  const db = getDb();
+  db.prepare(
+    'INSERT INTO reports (id, studentName, description, status) VALUES (@id, @studentName, @description, @status)',
+  ).run(report);
+  db.close();
+}
+
+/** Insert a single teacher update row without rewriting the whole database. */
+export async function createTeacherUpdate(update: TeacherUpdate) {
+  const db = getDb();
+  db.prepare(
+    'INSERT INTO teacher_updates (id, teacherName, message, createdAt) VALUES (@id, @teacherName, @message, @createdAt)',
+  ).run(update);
+  db.close();
+}
+
+/** Insert a single chat message row without rewriting the whole database. */
+export async function createChatMessage(message: ChatMessage) {
+  const db = getDb();
+  db.prepare(
+    'INSERT INTO chat_messages (id, sender, text, mine, room, createdAt) VALUES (@id, @sender, @text, @mine, @room, @createdAt)',
+  ).run({ ...message, mine: Number(message.mine) });
+  db.close();
+}
+
+/** Authenticate a user. Returns null on failure, or a safe user + public data on success. */
 export async function authenticateUser(email: string, password: string, role: Role) {
-  const db = await readDb();
-  const user = db.users.find(
+  const data = await readDb();
+  const user = data.users.find(
     (entry) =>
       entry.email.toLowerCase() === email.toLowerCase() &&
       entry.password === password &&
@@ -288,39 +381,19 @@ export async function authenticateUser(email: string, password: string, role: Ro
     return null;
   }
 
-  const safeUser = { id: user.id, name: user.name, email: user.email, role: user.role };
-  return { user: safeUser, data: db };
+  const safeUser: SafeUser = { id: user.id, name: user.name, email: user.email, role: user.role };
+  const publicData: PublicAppData = { ...data, users: stripPasswords(data.users) };
+  return { user: safeUser, data: publicData };
 }
 
-export async function createBooking(booking: Booking) {
+export async function listStudents(): Promise<SafeUser[]> {
   const db = await readDb();
-  const next = { ...db, bookings: [booking, ...db.bookings] };
-  await writeDb(next);
-  return next;
+  return stripPasswords(db.users.filter((user) => user.role === 'student'));
 }
 
-export async function createReport(report: Report) {
+export async function listTeachers(): Promise<SafeUser[]> {
   const db = await readDb();
-  const next = { ...db, reports: [report, ...db.reports] };
-  await writeDb(next);
-  return next;
-}
-
-export async function createTeacherUpdate(update: TeacherUpdate) {
-  const db = await readDb();
-  const next = { ...db, teacherUpdates: [update, ...db.teacherUpdates] };
-  await writeDb(next);
-  return next;
-}
-
-export async function listStudents() {
-  const db = await readDb();
-  return db.users.filter((user) => user.role === 'student');
-}
-
-export async function listTeachers() {
-  const db = await readDb();
-  return db.users.filter((user) => user.role === 'teacher');
+  return stripPasswords(db.users.filter((user) => user.role === 'teacher'));
 }
 
 export function getDefaultUserForRole(role: Role) {

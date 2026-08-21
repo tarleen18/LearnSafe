@@ -1,4 +1,4 @@
-import { createBooking, readDb } from '@/lib/storage';
+import { createBooking, readPublicDb } from '@/lib/storage';
 
 export async function POST(request: Request) {
   try {
@@ -20,7 +20,7 @@ export async function POST(request: Request) {
     };
 
     await createBooking(booking);
-    const data = await readDb();
+    const data = await readPublicDb();
     return Response.json({ booking, data }, { status: 200 });
   } catch {
     return Response.json({ error: 'Could not create booking.' }, { status: 500 });

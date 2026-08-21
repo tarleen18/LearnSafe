@@ -1,54 +1,9 @@
 'use client';
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import type { SafeUser, Booking, Report, TeacherUpdate, ChatMessage, PublicAppData, Role, Teacher } from '@/lib/storage';
 
-type Role = 'student' | 'teacher' | 'parent' | 'admin';
-
-type User = {
-  id: string;
-  name: string;
-  email: string;
-  role: Role;
-};
-
-type Teacher = {
-  id: string;
-  name: string;
-  subject: string;
-  rating: number;
-  status: 'verified' | 'pending';
-};
-
-type Booking = {
-  id: string;
-  studentName: string;
-  teacherName: string;
-  subject: string;
-  date: string;
-  time: string;
-  status: 'confirmed' | 'waiting';
-};
-
-type Report = {
-  id: string;
-  studentName: string;
-  description: string;
-  status: 'new' | 'reviewing' | 'resolved';
-};
-
-type TeacherUpdate = {
-  id: string;
-  teacherName: string;
-  message: string;
-  createdAt: string;
-};
-
-type DatabaseState = {
-  users: User[];
-  bookings: Booking[];
-  reports: Report[];
-  teacherUpdates: TeacherUpdate[];
-};
+// ── Static data (client-side only) ────────────────────────────────────────────
 
 const teacherProfiles: Teacher[] = [
   { id: 't1', name: 'Aisha Verma', subject: 'Mathematics', rating: 4.9, status: 'verified' },
@@ -64,12 +19,17 @@ const safetyChecklist = [
   'Moderation alerts and reporting flow enabled',
 ];
 
-const defaultLogin = { email: 'sana@learnsafe.app', password: 'student123' };
+const roleDefaults: Record<Role, { email: string; password: string }> = {
+  student: { email: 'sana@learnsafe.app', password: 'student123' },
+  teacher: { email: 'aisha@learnsafe.app', password: 'teacher123' },
+  parent: { email: 'maya@learnsafe.app', password: 'parent123' },
+  admin: { email: 'admin@learnsafe.app', password: 'admin123' },
+};
 
 const initialChatMessages = [
-  { id: 'm1', sender: 'Aisha', text: 'Hi Sana, let’s focus on algebra and revision exercises today.', mine: false },
+  { id: 'm1', sender: 'Aisha', text: 'Hi Sana, let\u2019s focus on algebra and revision exercises today.', mine: false },
   { id: 'm2', sender: 'You', text: 'Perfect. I want to practice word problems and the trickier equations.', mine: true },
-  { id: 'm3', sender: 'Aisha', text: 'Great. I’ll share the whiteboard and explain each step clearly.', mine: false },
+  { id: 'm3', sender: 'Aisha', text: 'Great. I\u2019ll share the whiteboard and explain each step clearly.', mine: false },
 ];
 
 type WhiteboardStroke = {
@@ -79,16 +39,28 @@ type WhiteboardStroke = {
 };
 
 const notifications = [
-  'Parent consent is confirmed for today’s session.',
+  'Parent consent is confirmed for today\u2019s session.',
   'New worksheet uploaded for algebra revision.',
   'Safety check passed for this class room.',
 ];
 
+// ── Helpers ────────────────────────────────────────────────────────────────────
+
+const roleMeta: Record<Role, { label: string; title: string; subtitle: string }> = {
+  student: { label: 'Student portal', title: 'Find tutors', subtitle: 'Book sessions, track progress, manage consent' },
+  teacher: { label: 'Teacher portal', title: 'Manage classes', subtitle: 'Review schedules, update resources, coach students' },
+  parent:  { label: 'Parent portal',  title: 'Monitor safety', subtitle: 'View child progress, consent, and sessions' },
+  admin:   { label: 'Admin portal',   title: 'Platform ops',   subtitle: 'Moderate, verify teachers, review reports' },
+};
+
+// ── Component ──────────────────────────────────────────────────────────────────
+
 export default function Home() {
-  const [database, setDatabase] = useState<DatabaseState | null>(null);
-  const [user, setUser] = useState<User | null>(null);
+  const [database, setDatabase] = useState<PublicAppData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState<SafeUser | null>(null);
   const [selectedRole, setSelectedRole] = useState<Role>('student');
-  const [loginForm, setLoginForm] = useState(defaultLogin);
+  const [loginForm, setLoginForm] = useState(roleDefaults.student);
   const [authError, setAuthError] = useState('');
   const [teacherId, setTeacherId] = useState(teacherProfiles[0].id);
   const [sessionDate, setSessionDate] = useState('2026-08-24');
@@ -103,10 +75,18 @@ export default function Home() {
   const activeStrokeRef = useRef<WhiteboardStroke | null>(null);
   const boardRef = useRef<HTMLDivElement | null>(null);
 
+  // ── Data loading ──
+
   const loadDatabase = async () => {
-    const response = await fetch('/api/session');
-    const result = await response.json();
-    setDatabase(result);
+    try {
+      const response = await fetch('/api/session');
+      const result = await response.json();
+      setDatabase(result);
+    } catch {
+      // silently fail on load -- dashboard will show empty state
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -116,12 +96,19 @@ export default function Home() {
     if (!savedUser) return;
 
     try {
-      const parsed = JSON.parse(savedUser) as User;
+      const parsed = JSON.parse(savedUser) as SafeUser;
       setUser(parsed);
     } catch {
       window.localStorage.removeItem('learnsafe-user');
     }
   }, []);
+
+  // Auto-fill demo credentials when role changes
+  useEffect(() => {
+    setLoginForm(roleDefaults[selectedRole]);
+  }, [selectedRole]);
+
+  // ── Derived state ──
 
   const selectedTeacher = useMemo(
     () => teacherProfiles.find((teacher) => teacher.id === teacherId) ?? teacherProfiles[0],
@@ -138,34 +125,42 @@ export default function Home() {
     [database, user],
   );
 
+  // ── Handlers ──
+
   const handleLogin = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setAuthError('');
+    setLoading(true);
 
-    const response = await fetch('/api/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email: loginForm.email,
-        password: loginForm.password,
-        role: selectedRole,
-      }),
-    });
+    try {
+      const response = await fetch('http://localhost:4000/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'omit', // Standardizing on pure JSON body, the server responds with set-cookie
+        body: JSON.stringify({
+          email: loginForm.email,
+          password: loginForm.password,
+        }),
+      });
 
-    const result = await response.json();
-    if (!response.ok) {
-      setAuthError(result.error ?? 'Unable to sign in');
-      return;
+      const result = await response.json();
+      
+      if (!response.ok) {
+        setAuthError(result.error ?? 'Invalid credentials.');
+        setLoading(false);
+        return;
+      }
+      
+      setUser(result.user);
+    } catch {
+      setAuthError('Connection server failed. Ensure API is running.');
+    } finally {
+      setLoading(false);
     }
-
-    setUser(result.user);
-    setDatabase(result.data);
-    window.localStorage.setItem('learnsafe-user', JSON.stringify(result.user));
   };
 
   const handleBooking = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-
     if (!user) return;
 
     const response = await fetch('/api/booking', {
@@ -271,6 +266,8 @@ export default function Home() {
     setChatMessage('');
   };
 
+  // ── Whiteboard handlers ──
+
   const handleBoardPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!boardRef.current) return;
     const rect = boardRef.current.getBoundingClientRect();
@@ -312,11 +309,13 @@ export default function Home() {
 
   const clearBoard = () => setStrokes([]);
 
-  const signOut = () => {
+  const signOut = async () => {
+    await fetch('http://localhost:4000/api/auth/logout', { method: 'POST', credentials: 'omit' });
     setUser(null);
-    window.localStorage.removeItem('learnsafe-user');
     setAuthError('');
   };
+
+  // ── Sub-renders ──
 
   const renderLiveSession = () => (
     <div className="live-session">
@@ -333,7 +332,7 @@ export default function Home() {
           <div className="video-spotlight">
             <div className="video-avatar">{user?.role === 'teacher' ? 'AV' : user?.role === 'parent' ? 'MK' : user?.role === 'admin' ? 'PS' : 'SK'}</div>
             <div className="video-name">{user?.role === 'teacher' ? 'Aisha Verma' : user?.role === 'parent' ? 'Maya Khan' : user?.role === 'admin' ? 'Priya Shah' : 'Sana Khan'}</div>
-            <div className="video-subtitle">Mathematics • 35 minutes</div>
+            <div className="video-subtitle">Mathematics &bull; 35 minutes</div>
           </div>
 
           <div className="video-side-cards">
@@ -391,6 +390,7 @@ export default function Home() {
           <button type="button" className="secondary-button">Mute</button>
           <button type="button" className="secondary-button">Camera</button>
           <button type="button" className="secondary-button">Share</button>
+          <a href="/live" className="secondary-button" style={{ textDecoration: 'none', textAlign: 'center' }}>Open full session</a>
           <button type="button" className="primary-button danger">End call</button>
         </div>
       </div>
@@ -431,6 +431,8 @@ export default function Home() {
     </div>
   );
 
+  // ── Stats ──
+
   const studentStats = [
     { label: 'Upcoming sessions', value: String(studentBookings.length) },
     { label: 'Teacher verification', value: '92%' },
@@ -448,7 +450,7 @@ export default function Home() {
   const adminStats = [
     { label: 'Active teachers', value: '128' },
     { label: 'Review queue', value: '14' },
-    { label: 'Reports filed', value: '7' },
+    { label: 'Reports filed', value: String((database?.reports ?? []).length) },
     { label: 'Trust score', value: '96%' },
   ];
 
@@ -458,6 +460,8 @@ export default function Home() {
     { label: 'Students active', value: String(Math.max(teacherBookings.length * 8, 18)) },
     { label: 'Verification', value: 'Verified' },
   ];
+
+  // ── Parent dashboard ──
 
   const renderParentDashboard = () => (
     <>
@@ -512,6 +516,8 @@ export default function Home() {
     </>
   );
 
+  // ── Admin dashboard ──
+
   const renderAdminDashboard = () => (
     <>
       <div className="stats-grid">
@@ -563,6 +569,29 @@ export default function Home() {
     </>
   );
 
+  // ── Loading state ──
+
+  if (loading) {
+    return (
+      <main className="page-shell">
+        <header className="topbar">
+          <div className="brand-wrap">
+            <div className="brand-mark">LS</div>
+            <div>
+              <p className="eyebrow">Child-safe learning</p>
+              <h1>LearnSafe</h1>
+            </div>
+          </div>
+        </header>
+        <section className="dashboard" style={{ textAlign: 'center', padding: '80px 0' }}>
+          <p style={{ color: 'var(--muted)', fontSize: '1.1rem' }}>Loading platform...</p>
+        </section>
+      </main>
+    );
+  }
+
+  // ── Unauthenticated ──
+
   if (!user) {
     return (
       <main className="page-shell">
@@ -591,25 +620,18 @@ export default function Home() {
             </p>
 
             <div className="portal-grid">
-              <button
-                type="button"
-                className={selectedRole === 'student' ? 'portal-card student active' : 'portal-card student'}
-                onClick={() => setSelectedRole('student')}
-              >
-                <span className="portal-label">Student portal</span>
-                <strong>Find tutors</strong>
-                <small>Book sessions, track progress, manage consent</small>
-              </button>
-
-              <button
-                type="button"
-                className={selectedRole === 'teacher' ? 'portal-card teacher active' : 'portal-card teacher'}
-                onClick={() => setSelectedRole('teacher')}
-              >
-                <span className="portal-label">Teacher portal</span>
-                <strong>Manage classes</strong>
-                <small>Review schedules, update resources, coach students</small>
-              </button>
+              {(['student', 'teacher', 'parent', 'admin'] as Role[]).map((role) => (
+                <button
+                  key={role}
+                  type="button"
+                  className={selectedRole === role ? `portal-card ${role} active` : `portal-card ${role}`}
+                  onClick={() => setSelectedRole(role)}
+                >
+                  <span className="portal-label">{roleMeta[role].label}</span>
+                  <strong>{roleMeta[role].title}</strong>
+                  <small>{roleMeta[role].subtitle}</small>
+                </button>
+              ))}
             </div>
 
             <ul className="mini-metrics">
@@ -623,14 +645,14 @@ export default function Home() {
               </li>
               <li>
                 <strong>24/7</strong>
-                <span>Trust & Safety</span>
+                <span>Trust &amp; Safety</span>
               </li>
             </ul>
           </div>
 
           <div className="auth-stack" id="login">
             <div className="auth-card primary">
-              <h3>{selectedRole === 'teacher' ? 'Teacher sign in' : 'Student sign in'}</h3>
+              <h3>{roleMeta[selectedRole].label} sign in</h3>
               <form onSubmit={handleLogin}>
                 <label>
                   Email
@@ -638,7 +660,7 @@ export default function Home() {
                     type="email"
                     value={loginForm.email}
                     onChange={(event) => setLoginForm((current) => ({ ...current, email: event.target.value }))}
-                    placeholder={selectedRole === 'teacher' ? 'aisha@learnsafe.app' : 'sana@learnsafe.app'}
+                    placeholder={roleDefaults[selectedRole].email}
                   />
                 </label>
 
@@ -648,7 +670,7 @@ export default function Home() {
                     type="password"
                     value={loginForm.password}
                     onChange={(event) => setLoginForm((current) => ({ ...current, password: event.target.value }))}
-                    placeholder={selectedRole === 'teacher' ? 'teacher123' : 'student123'}
+                    placeholder={roleDefaults[selectedRole].password}
                   />
                 </label>
 
@@ -665,6 +687,8 @@ export default function Home() {
               <div className="chip-row">
                 <span className="chip">Student: sana@learnsafe.app / student123</span>
                 <span className="chip">Teacher: aisha@learnsafe.app / teacher123</span>
+                <span className="chip">Parent: maya@learnsafe.app / parent123</span>
+                <span className="chip">Admin: admin@learnsafe.app / admin123</span>
               </div>
             </div>
           </div>
@@ -672,6 +696,8 @@ export default function Home() {
       </main>
     );
   }
+
+  // ── Authenticated dashboard ──
 
   return (
     <main className="page-shell">
@@ -688,8 +714,10 @@ export default function Home() {
           <a href="#features">Features</a>
           <a href="#safety">Safety</a>
           <a href="#dashboard">Dashboard</a>
+          <a href="/live">Live session</a>
+          <a href="/management">Management</a>
           <div className="notification-bell" aria-label="Notifications">
-            🔔
+            &#128276;
             <span>{notifications.length}</span>
           </div>
         </nav>
@@ -843,7 +871,7 @@ export default function Home() {
                     <select value={teacherId} onChange={(event) => setTeacherId(event.target.value)}>
                       {teacherProfiles.map((teacher) => (
                         <option key={teacher.id} value={teacher.id}>
-                          {teacher.name} · {teacher.subject}
+                          {teacher.name} &middot; {teacher.subject}
                         </option>
                       ))}
                     </select>
@@ -910,7 +938,7 @@ export default function Home() {
               </div>
 
               <div className="panel report-panel">
-                <h4>Trust & Safety report</h4>
+                <h4>Trust &amp; Safety report</h4>
                 <form onSubmit={handleReport}>
                   <textarea
                     rows={4}

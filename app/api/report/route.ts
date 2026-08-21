@@ -1,4 +1,4 @@
-import { createReport, readDb } from '@/lib/storage';
+import { createReport, readPublicDb } from '@/lib/storage';
 
 export async function POST(request: Request) {
   try {
@@ -17,7 +17,7 @@ export async function POST(request: Request) {
     };
 
     await createReport(report);
-    const data = await readDb();
+    const data = await readPublicDb();
     return Response.json({ report, data }, { status: 200 });
   } catch {
     return Response.json({ error: 'Could not create report.' }, { status: 500 });

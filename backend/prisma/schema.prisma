@@ -1,0 +1,128 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+model User {
+  id                  String             @id @default(uuid())
+  email               String             @unique
+  passwordHash        String
+  name                String
+  role                String             // "STUDENT", "TEACHER", "PARENT", "ADMIN"
+  failedLoginAttempts Int                @default(0)
+  lockedUntil         DateTime?
+  
+  // Relations
+  studentProfile      StudentProfile?
+  teacherProfile      TeacherProfile?
+  parentProfile       ParentProfile?
+  
+  refreshTokens       RefreshToken[]
+  resetTokens         PasswordResetToken[]
+  
+  sentMessages        Message[]          @relation("SentMessages")
+  receivedMessages    Message[]          @relation("ReceivedMessages")
+  filedReports        Report[]           @relation("Reporter")
+  receivedReports     Report[]           @relation("ReportedUser")
+  
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+}
+
+model StudentProfile {
+  id             String          @id @default(uuid())
+  userId         String          @unique
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parentId       String?
+  parent         ParentProfile?  @relation(fields: [parentId], references: [id])
+  consentStatus  String          @default("PENDING") // PENDING, GRANTED, REVOKED
+  consentRecords ConsentRecord[] 
+}
+
+model ParentProfile {
+  id             String           @id @default(uuid())
+  userId         String           @unique
+  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  identityStatus String           @default("UNVERIFIED") // DPDP: Parent identity must be verified
+  children       StudentProfile[]
+}
+
+model ConsentRecord {
+  id               String         @id @default(uuid())
+  studentProfileId String
+  studentProfile   StudentProfile @relation(fields: [studentProfileId], references: [id], onDelete: Cascade)
+  consentedBy      String         // Parent's userId
+  status           String         // GRANTED, REVOKED
+  scope            String         // E.g., "TUTORING_SESSIONS", "MESSAGING"
+  ipAddress        String?
+  createdAt        DateTime       @default(now())
+}
+
+model TeacherProfile {
+  id                String   @id @default(uuid())
+  userId            String   @unique
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  verificationState String   @default("PENDING") // PENDING, UNDER_REVIEW, APPROVED, REJECTED, SUSPENDED
+  documentsUrl      String?  // Secure encrypted S3 URL to verification docs
+  subject           String?
+  auditLogs         AuditLog[]
+}
+
+model Message {
+  id         String   @id @default(uuid())
+  senderId   String
+  receiverId String
+  sender     User     @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
+  receiver   User     @relation("ReceivedMessages", fields: [receiverId], references: [id], onDelete: Cascade)
+  content    String
+  flagged    Boolean  @default(false)
+  flagReason String?
+  createdAt  DateTime @default(now())
+}
+
+model Report {
+  id             String   @id @default(uuid())
+  reporterId     String
+  reportedUserId String
+  reporter       User     @relation("Reporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  reportedUser   User     @relation("ReportedUser", fields: [reportedUserId], references: [id], onDelete: Cascade)
+  reason         String
+  status         String   @default("OPEN") // OPEN, INVESTIGATING, RESOLVED
+  immutableHash  String   // Compliance: Immutable hash of report details upon creation
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model AuditLog {
+  id               String          @id @default(uuid())
+  actionName       String
+  actorId          String
+  targetId         String?
+  teacherProfileId String?
+  teacherProfile   TeacherProfile? @relation(fields: [teacherProfileId], references: [id])
+  details          String
+  createdAt        DateTime        @default(now())
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  revoked   Boolean  @default(false)
+  createdAt DateTime @default(now())
+}
+
+model PasswordResetToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+}

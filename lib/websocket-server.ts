@@ -1,5 +1,5 @@
-import { WebSocketServer } from 'ws';
-import { readDb, writeDb } from './storage';
+import { WebSocketServer, WebSocket } from 'ws';
+import { createChatMessage } from './storage';
 
 interface WebSocketMessage {
   type: 'join' | 'message' | 'leave';
@@ -11,7 +11,7 @@ interface WebSocketMessage {
 
 interface Client {
   id: string;
-  ws: any;
+  ws: WebSocket;
   room: string;
   sender: string;
 }
@@ -50,7 +50,6 @@ export function startWebSocketServer(port: number = 3001) {
         }
 
         if (message.type === 'message') {
-          const db = await readDb();
           const newMessage = {
             id: `m-${Date.now()}`,
             sender: message.sender,
@@ -60,12 +59,7 @@ export function startWebSocketServer(port: number = 3001) {
             createdAt: new Date().toISOString(),
           };
 
-          const updated = {
-            ...db,
-            chatMessages: [...db.chatMessages, newMessage],
-          };
-
-          await writeDb(updated);
+          await createChatMessage(newMessage);
 
           broadcast({
             type: 'message',
